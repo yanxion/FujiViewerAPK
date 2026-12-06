@@ -28,6 +28,8 @@ data class UiState(
     val columns: Int = 3,
     val selected: Set<Int> = emptySet(),
     val selectMode: Boolean = false,
+    val burstMode: Boolean = true,     // 連拍堆疊
+    val expanded: Set<Int> = emptySet(),  // 已展開的連拍組 id
     val progress: String? = null,      // 批次作業進度
     val message: String? = null,       // Snackbar 訊息
 )
@@ -40,7 +42,9 @@ class PhotoViewModel(app: Application) : AndroidViewModel(app) {
 
     val repo = CameraRepository(app)
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
-    private val _state = MutableStateFlow(UiState(columns = prefs.getInt("columns", 3)))
+    private val _state = MutableStateFlow(
+        UiState(columns = prefs.getInt("columns", 3), burstMode = prefs.getBoolean("burst", true))
+    )
     val state: StateFlow<UiState> = _state
 
     // ---------- 連線 ----------
@@ -82,7 +86,7 @@ class PhotoViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onDetached() {
         viewModelScope.launch { repo.close() }
-        _state.update { UiState(columns = it.columns, conn = Conn.NoDevice) }
+        _state.update { UiState(columns = it.columns, burstMode = it.burstMode, conn = Conn.NoDevice) }
     }
 
     fun refresh() {
@@ -121,7 +125,49 @@ class PhotoViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleGroup(handles: List<Int>) = _state.update {
         val allIn = it.selected.containsAll(handles)
-        it.copy(selected = if (allIn) it.selected - handles.toSet() else it.selected + handles)
+        it.copy(selectMode = true, selected = if (allIn) it.selected - handles.toSet() else it.selected + handles)
+    }
+
+    // ---------- 連拍堆疊 ----------
+
+    fun setBurstMode(on: Boolean) {
+        prefs.edit().putBoolean("burst", on).apply()
+        _state.update { it.copy(burstMode = on, expanded = emptySet()) }
+    }
+
+    fun toggleExpanded(id: Int) = _state.update {
+        it.copy(expanded = if (id in it.expanded) it.expanded - id else it.expanded + id)
+    }
+
+    // ---------- 拖曳連選 ----------
+    // 長按的那格為起點；起點原本沒選 → 拖過的都「加選」，原本已選 → 拖過的都「取消」
+
+    private var dragBase: Set<Int> = emptySet()
+    private var dragAdd = true
+    private var dragAnchor = -1
+
+    fun dragStart(units: List<Cell>, i: Int) {
+        val s = _state.value.selected
+        dragBase = s
+        dragAdd = !s.containsAll(units[i].photos.map(Photo::handle))
+        dragAnchor = i
+        dragTo(units, i)
+    }
+
+    fun dragTo(units: List<Cell>, i: Int) {
+        if (dragAnchor !in units.indices || i !in units.indices) return
+        val range = units.subList(minOf(dragAnchor, i), maxOf(dragAnchor, i) + 1)
+            .flatMap { c -> c.photos.map(Photo::handle) }.toSet()
+        val sel = if (dragAdd) dragBase + range else dragBase - range
+        _state.update { it.copy(selectMode = true, selected = sel) }
+    }
+
+    /** 區間選取：把畫面上第一個與最後一個已選項目之間全部選起來 */
+    fun fillRange(units: List<Cell>) = _state.update { s ->
+        val idx = units.indices.filter { i -> units[i].photos.any { it.handle in s.selected } }
+        if (idx.size < 2) return@update s
+        val add = units.subList(idx.first(), idx.last() + 1).flatMap { c -> c.photos.map(Photo::handle) }
+        s.copy(selected = s.selected + add)
     }
 
     fun clearSelection() = _state.update { it.copy(selected = emptySet(), selectMode = false) }
