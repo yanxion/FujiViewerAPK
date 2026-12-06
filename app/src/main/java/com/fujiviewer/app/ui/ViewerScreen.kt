@@ -1,3 +1,4 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 package com.fujiviewer.app.ui
 
 import androidx.compose.animation.AnimatedVisibility
